@@ -13,6 +13,16 @@ let package = Package(
     products: [
         .library(
             name: "AetherEngine",
+            // Sprocket fork (branch `sprocket`): the product is DYNAMIC so the engine's `avcodec_*` / `avformat_*`
+            // references are resolved when this framework links, against the AetherLib* frameworks, and recorded as
+            // coming from them. Linked statically into an app that carries another FFmpeg (Sprocket Player embeds
+            // VLCKit, whose framework exports `_avcodec_*` / `_avformat_*` / `_avutil_*`; it once also carried MPVKit's
+            // static Lib* archives), the engine can bind to that other FFmpeg instead — a different codec and encoder
+            // set — which upstream's README (§ "One FFmpeg, and it has to be the engine's") names as the silent-defect
+            // class and whose documented remedy is exactly this: stop linking the engine into the executable. Upstream
+            // keeps the product static on purpose (App Store relink argument); the host embeds this framework with
+            // CodeSignOnCopy.
+            type: .dynamic,
             targets: ["AetherEngine"]
         ),
         .library(
