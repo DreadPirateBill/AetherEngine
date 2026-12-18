@@ -81,4 +81,17 @@ struct DisplayCriteriaUnchangedSkipTests {
         #expect(DisplayCriteriaController.applyOutcome(
             didApply: true, last: hdr, target: hdr, managerHoldsCriteria: false) == .willSwitch)
     }
+
+    // MARK: - Sprocket fork: a host's own write ends the skip's baseline
+
+    @Test("With no baseline (the host wrote criteria of its own since the last SET) the next apply writes, HDR or not")
+    func hostWriteEndsBaseline() {
+        let hdr = DisplayCriteriaController.AppliedCriteria(
+            isHDR: true, effectiveRate: 23.976, codecType: kCMVideoCodecType_HEVC, hasExtensions: true)
+        let sdr = DisplayCriteriaController.AppliedCriteria(
+            isHDR: false, effectiveRate: 23.976, codecType: kCMVideoCodecType_HEVC, hasExtensions: false)
+        #expect(DisplayCriteriaController.applyOutcome(didApply: true, last: nil, target: hdr) == .willSwitch)
+        #expect(DisplayCriteriaController.applyOutcome(didApply: true, last: nil, target: sdr) == .applied)
+        #expect(DisplayCriteriaController.applyOutcome(didApply: true, last: hdr, target: hdr) == .unchanged)   // the engine's own last write still skips
+    }
 }

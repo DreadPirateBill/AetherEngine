@@ -8916,6 +8916,15 @@ public final class AetherEngine: ObservableObject {
         nextLoadRequestsInPlaceItemHandover = true
     }
 
+    /// Sprocket fork: the host wrote `AVDisplayManager.preferredDisplayCriteria` itself since this engine's last
+    /// write — a transcode's SDR rate on the remote-HLS route, say, where the engine writes nothing — so the next
+    /// load must write its own criteria again rather than skip them as unchanged (#133). `AVDisplayCriteria` cannot
+    /// be read back, which is why the host has to say so. tvOS only in effect; a no-op elsewhere.
+    @MainActor
+    public func hostDidWriteDisplayCriteria() {
+        displayCriteria.hostWroteCriteria()
+    }
+
     /// Audit LIF-R202: what belongs to the item and leaves with it, shared by `stop()`, every
     /// `load()`'s prologue and a load its caller cancelled (Sodalite#173). Each site adds only its own
     /// extras, so a new per-item field is added once. Without this the cancelled-load path had drifted:
@@ -10389,6 +10398,18 @@ public final class AetherEngine: ObservableObject {
                 let selected = self.pendingAudioSelection ?? selected
                 self.pendingAudioSelection = nil
                 if self.activeAudioTrackIndex == selected { continue }
+                // Sprocket fork: the route is read again here, not only at the call. A pick asked while a
+                // load was still routing passed the guard above with the previous session's route, and
+                // ran once the load had settled on the remote-HLS bypass: a rebuild there reopens the
+                // playlist as a file, which the reader refuses, and the session ends with it (a Plex
+                // transcode, 2026-11-05). On the bypass the selection is AVFoundation's, as the guard says.
+                if self.videoRoute == .remoteBypass {
+                    EngineLog.emit(
+                        "[AetherEngine] selectAudioTrack(\(selected)) dropped: asked during a load that settled "
+                        + "on the remote-HLS bypass, where AVPlayer owns the audio selection",
+                        category: .engine)
+                    continue
+                }
                 if let host = self.softwareHost, host.canSwitchLiveAudioInPlace(to: Int32(selected)) {
                     let outcome = await host.switchLiveAudioInPlace(to: Int32(selected))
                     guard !Task.isCancelled, self.audioSelectionEpoch == epoch, self.softwareHost === host else { return }

@@ -114,7 +114,7 @@ final class DisplayCriteriaController {
         let hasExtensions: Bool
     }
 
-    enum ApplyResult {
+    enum ApplyResult: Equatable {
         /// HDR/DV criteria written; a dynamic-range switch is expected (caller should pre-flight waitForSwitch).
         case willSwitch
         /// SDR rate-only criteria written; sub-second, no pre-flight wait needed.
@@ -1682,6 +1682,19 @@ final class DisplayCriteriaController {
         EngineLog.emit("[DisplayCriteria] \(reason) clears the panel's HDR proof; the next session asks the display again",
                        category: .engine)
     }
+    /// Sprocket fork: the host wrote `preferredDisplayCriteria` itself (a transcode's SDR rate on the remote-HLS route,
+    /// where this controller writes nothing), so the engine's last write is no longer what is in force. `AVDisplayCriteria`
+    /// cannot be read back — it has an initializer and no properties — so the host says so, and the unchanged-skip (#133)
+    /// has no baseline until the next write. Before this the manager was only asked whether it held ANYTHING, so the
+    /// host's criteria passed as the engine's own, the next load skipped its write, and the host's mode stayed in force
+    /// (2026-11-05: 24 Hz SDR under a 23.976 HDR10 title; the host's clear on the way out bounced the TV through its
+    /// native mode, three switches in ten seconds, no HDMI signal until a power cycle).
+    func hostWroteCriteria() {
+        guard lastApplied != nil else { return }
+        lastApplied = nil
+        EngineLog.emit("[DisplayCriteria] the host wrote criteria of its own; the next apply writes again", category: .engine)
+    }
+
     /// Nil-out preferredDisplayCriteria to return the panel to default. No-op when apply() was never called this session (suppressed host) to avoid racing AVKit's in-flight criteria management.
     func reset() {
         #if os(tvOS)
