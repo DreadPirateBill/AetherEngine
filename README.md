@@ -24,13 +24,22 @@
 
 ---
 
-## This fork (DreadPirateBill/AetherEngine, branch `sprocket`)
+## About this fork
 
-One change over upstream, in `Package.swift`: the `AetherEngine` library product is declared `type: .dynamic`, so a
-host that already links a *static* FFmpeg (Sprocket Player carries MPVKit's static `Lib*` archives beside VLCKit)
-gets the engine's `avcodec_*` calls bound to the `AetherLib*` frameworks rather than to the host's other FFmpeg
-(upstream README, "One FFmpeg, and it has to be the engine's"). Nothing else differs; the branch is rebased onto each
-upstream tag it tracks (currently `7.53.0`). Published under the same LGPL-3.0 + App Store exception as upstream.
+*Updated 2026-12-18.* This is **DreadPirateBill/AetherEngine**, branch `sprocket`, a modified fork of
+[superuser404notfound/AetherEngine](https://github.com/superuser404notfound/AetherEngine) made for Sprocket Player.
+Tag `7.84.0-sprocket.1` is upstream's `7.84.0` plus the changes listed under "Sprocket fork" in [`CHANGELOG.md`](CHANGELOG.md),
+each committed with a "Sprocket fork:" prefix:
+
+- the `AetherEngine` library product is declared `type: .dynamic`, so the engine's FFmpeg references bind to the
+  `AetherLib*` frameworks and never to another FFmpeg in the host (Sprocket Player also embeds VLCKit, which exports
+  FFmpeg symbols; upstream README, "One FFmpeg, and it has to be the engine's");
+- `LoadOptions.ingestsRemoteHLSVOD`, which puts a media server's MPEG-TS transcode on the engine's seekable ingest, with
+  retry rules for an origin that produces segments on demand;
+- `AetherEngine.hostDidWriteDisplayCriteria()`, and two display-criteria and audio-selection fixes.
+
+Earlier fork releases keep their tags (`7.54.0-sprocket.1` … `7.54.0-sprocket.12`, on upstream `7.54.0`). The fork is
+published under the same licence as upstream: LGPL-3.0 with the App Store / DRM exception ([`LICENSE`](LICENSE)).
 
 ## What it is
 

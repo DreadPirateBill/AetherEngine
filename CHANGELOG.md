@@ -12,6 +12,56 @@ the public-API contract.
 
 _Nothing yet._
 
+## Sprocket fork — 7.84.0-sprocket.1 (2026-12-18, on upstream 7.84.0)
+
+Changes in DreadPirateBill/AetherEngine, branch `sprocket`, over the upstream release named above (GPLv3 §5(a), which the
+LGPL-3.0 incorporates: these are the modifications and their date). Earlier fork history: tag `7.54.0-sprocket.12`,
+`CHANGELOG.md`.
+
+### Changed
+
+- **The `AetherEngine` library product is dynamic** (2026-11-01, re-applied 2026-12-18). Linked statically into a host
+  that carries another FFmpeg (Sprocket Player embeds VLCKit, whose framework exports `_avcodec_*`, `_avformat_*` and
+  `_avutil_*`), the engine could bind to that FFmpeg instead of its own `AetherLib*` frameworks. The host embeds
+  `AetherEngine.framework` with CodeSignOnCopy.
+
+### Added
+
+- **`LoadOptions.ingestsRemoteHLSVOD`** (2026-11-05, rebuilt 2026-12-18 on AE#990's `HLSVODIngestReader.Acceptance.anyMPEGTS`).
+  A finite MPEG-TS playlist goes to the seekable TS ingest whatever its video codec, on the native route, before the
+  `nativeRemoteHLS` bypass and before the probe. AVPlayer's own HLS stack refused a Plex transcode's H.264 playlist at
+  parse time (`CoreMediaErrorDomain -12927`). Upstream takes the ingest for any MPEG-TS only under
+  `preferredDecodePath = .software`. A playlist the ingest cannot take falls through to the route the other options choose.
+- **`AetherEngine.hostDidWriteDisplayCriteria()`** (2026-11-05). A host that writes `preferredDisplayCriteria` itself
+  says so, and the next load writes its own criteria again instead of skipping them as unchanged (#133). Before, a
+  transcode's 24 Hz SDR request stayed in force under a 23.976 HDR10 title. `AVDisplayCriteria` cannot be read back,
+  which is why the host has to say so.
+
+### Fixed
+
+- **The accepted-master HDR proof (#459) waits for the session to play** (2026-11-05), up to the probe window, instead
+  of needing it playing 500 ms after the load. A host that holds playback over the mode switch never was, so a Dolby
+  Vision Profile 8 title read SDR whenever it had just switched the panel (Samsung Q70R).
+- **A deferred audio pick re-reads the route** (2026-11-05). A pick asked while a load was still routing passed the
+  remote-HLS bypass guard with the previous session's route, then rebuilt the bypass session as a file and ended it.
+- **The VOD ingest's carriage probe reads the segment holding the start position, not segment 0** (2026-11-06). A media
+  server started at an offset answers the segments before it with an empty placeholder (Plex: one 188-byte packet), so
+  the playlist was declined. `HLSVODIngestReader.probeSegmentIndex`.
+- **An on-demand origin's segment is asked for up to eight times** (2026-11-06, rebuilt 2026-12-18 on upstream's
+  NET-R201 / AE#1084 retry). Only for a reader set up under `ingestsRemoteHLSVOD`: a timeout or dropped connection is asked
+  again at once (a transcoder holds a request for a segment it has not reached past the 15 s idle timeout), and a 404,
+  408 or other 5xx after a second (a transcoder answers one while it seeks). Metering refusals (429, 503, 509) keep
+  upstream's AE#1084 handling, and 401 / 403 stay final. Every other reader keeps upstream's three tries.
+  `HLSVODIngestReader.onDemandRetryPause`.
+
+### Removed (absorbed upstream)
+
+- The declared iOS 17.6 floor (`7.54.0-sprocket.11`): upstream declares iOS and tvOS 17.4, and its `BlockingWork`
+  checks already name iOS 18.
+- The tvOS / macOS / visionOS-only link of LibTrueHD (`7.54.0-sprocket.12`): LibTrueHD 3.2.1 is built for iOS 17.4, so an
+  iOS build resolves. The trait still compiles nothing unless a host enables it; Sprocket Player keeps the object-audio
+  bed off iOS on its own side.
+
 ## [7.84.0] - 2026-12-18
 
 ### Added
