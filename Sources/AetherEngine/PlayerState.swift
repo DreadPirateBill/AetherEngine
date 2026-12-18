@@ -1154,6 +1154,17 @@ public struct LoadOptions: Sendable, Equatable {
     /// it along with the watchdog.
     public var nativeRemoteHLSIngestFallback: Bool
 
+    /// Sprocket fork: a finite MPEG-TS playlist goes through the seekable TS ingest (AE#268) whatever its video
+    /// codec, so the engine fetches and demuxes the server's segments itself and AVPlayer plays the loopback, the
+    /// route every FFmpeg-based player takes on a media server's transcode. Upstream takes the ingest for HEVC
+    /// only, or for any MPEG-TS under `preferredDecodePath = .software` (AE#990); without this an H.264 playlist
+    /// decoded natively goes to AVPlayer's own HLS stack, which refused one at parse time with nothing to say
+    /// (-12927, a Plex transcode, 2026-11-05) while FFmpeg played it. The reader also treats the origin as one
+    /// that produces on demand (`HLSVODIngestReader.onDemandRetryPause`). Read before `nativeRemoteHLS`: a
+    /// playlist the ingest cannot take (fMP4 segments, an unreachable first segment) falls through to the
+    /// route those options choose. Finite playlists only. Default `false`.
+    public var ingestsRemoteHLSVOD: Bool
+
     /// How long a `nativeRemoteHLS` session may sit with no readiness, no failure and no reroute before
     /// the engine ends it with `.noPlayableTrackWithinBudget` (#334). nil keeps the default of 45 s.
     ///
@@ -1713,6 +1724,7 @@ public struct LoadOptions: Sendable, Equatable {
         clampsLiveResumeToWindow: Bool = true,
         nativeRemoteHLS: Bool = false,
         nativeRemoteHLSIngestFallback: Bool = true,
+        ingestsRemoteHLSVOD: Bool = false,
         nativeRemoteHLSReadinessBudgetSeconds: Double? = nil,
         timelineOrigin: Double? = nil,
         preserveASSMarkup: Bool = false,
@@ -1810,6 +1822,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.clampsLiveResumeToWindow = clampsLiveResumeToWindow
         self.nativeRemoteHLS = nativeRemoteHLS
         self.nativeRemoteHLSIngestFallback = nativeRemoteHLSIngestFallback
+        self.ingestsRemoteHLSVOD = ingestsRemoteHLSVOD
         self.nativeRemoteHLSReadinessBudgetSeconds = nativeRemoteHLSReadinessBudgetSeconds
         self.timelineOrigin = timelineOrigin
         self.preserveASSMarkup = preserveASSMarkup

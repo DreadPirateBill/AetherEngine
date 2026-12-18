@@ -5511,6 +5511,11 @@ public final class AetherEngine: ObservableObject {
     /// AE#990: a session that decodes in software takes the ingest for any finite MPEG-TS. AVPlayer
     /// decodes nothing the engine owns, so on the bypass `preferredDecodePath = .software` had nothing
     /// to act on, and the AE#561 escalation of a refused native mount had nowhere to go.
+    ///
+    /// Sprocket fork: `LoadOptions.ingestsRemoteHLSVOD` takes any finite MPEG-TS on the native route too, and
+    /// marks the reader's origin as one that produces on demand. Every reroute probes the segment holding the
+    /// start position (`HLSVODIngestReader.probeSegmentIndex`), not segment 0. A growing EVENT playlist stays
+    /// upstream's AE#1249 software case.
     private func rerouteOntoMPEGTSIngest(
         playlistURL: URL,
         options: LoadOptions,
@@ -5523,18 +5528,24 @@ public final class AetherEngine: ObservableObject {
         guard !options.isLive else { return .notTaken }
         // The gap a timeline origin needs lives in the relay's playlists, which only the bypass has.
         guard options.effectiveTimelineOrigin == nil else { return .notTaken }
+        let decodesInSoftware = options.preferredDecodePath == .software
         let acceptance: HLSVODIngestReader.Acceptance =
-            options.preferredDecodePath == .software ? .anyMPEGTS : .hevcInMPEGTS
+            decodesInSoftware || options.ingestsRemoteHLSVOD ? .anyMPEGTS : .hevcInMPEGTS
         guard let reader = try await HLSVODIngestReader.makeIfMPEGTS(
             playlistURL: playlistURL,
             httpHeaders: options.httpHeaders,
             persistentHTTP1: options.heldSourceConnection,
             accepting: acceptance,
+            probeAtSeconds: startPosition,
+            allowsGrowth: decodesInSoftware,
+            onDemandOrigin: options.ingestsRemoteHLSVOD,
             diagnosticContext: options.sourceDiagnosticsContext
         ) else { return .notTaken }
         try checkLoadCurrent(generation)
         EngineLog.emit(
-            acceptance == .hevcInMPEGTS
+            options.ingestsRemoteHLSVOD && !decodesInSoftware
+                ? "[AetherEngine] ingestsRemoteHLSVOD: \(evidence); routing through the seekable TS -> fMP4 ingest"
+                : acceptance == .hevcInMPEGTS
                 ? "[AetherEngine] AE#268: \(evidence); routing through the seekable TS -> fMP4 ingest"
                 : reader.sourceIsGrowing
                     ? "[AetherEngine] AE#1249: growing EVENT MPEG-TS HLS (a running recording) with "
@@ -5935,6 +5946,27 @@ public final class AetherEngine: ObservableObject {
         discChapters = []
         softwareClockSessionZero = nil
         subtitleCueDiagnosticBudget = .init()
+
+        // Sprocket fork: a host that asks for it gets a finite MPEG-TS playlist on the seekable ingest (AE#268)
+        // whatever its codec, so the engine demuxes the server's segments itself and AVPlayer plays the
+        // loopback, the route every FFmpeg-based player takes on a media server's transcode. Before the
+        // bypass, and before the probe (which would open the playlist as a file and restart a server's
+        // transcoder session for nothing). A playlist the ingest cannot take falls through.
+        if options.ingestsRemoteHLSVOD, !options.isLive, case .url(let playlistURL) = source {
+            if case .taken(let probe) = try await rerouteOntoMPEGTSIngest(
+                playlistURL: playlistURL,
+                options: options,
+                startPosition: startPosition,
+                audioSourceStreamIndex: audioSourceStreamIndex,
+                discTitleID: discTitleID,
+                generation: gen,
+                evidence: "the host asked for the ingest on a finite MPEG-TS playlist"
+            ) {
+                return probe
+            }
+            EngineLog.emit("[AetherEngine] ingestsRemoteHLSVOD: the ingest did not take this playlist; "
+                           + "continuing on the usual route", category: .engine)
+        }
 
         // nativeRemoteHLS: skip probe + loopback; play HLS URL directly with AVPlayer (Jellyfin already serves HLS).
         // Routed before the probe because we never demux the m3u8.

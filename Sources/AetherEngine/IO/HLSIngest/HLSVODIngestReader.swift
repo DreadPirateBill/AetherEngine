@@ -46,6 +46,10 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
     /// the rest of the response still open, so the producer that starts there carries on with the same
     /// response instead of asking for the segment again.
     private var primedSegment: PrimedSegment?
+    /// Sprocket fork: the origin produces segments on demand (a media server's transcoder), set under
+    /// `LoadOptions.ingestsRemoteHLSVOD`. Its segment requests follow `onDemandRetryPause` instead of
+    /// `isTransientSegmentFailure`; a reader without it keeps upstream's rules exactly.
+    private let onDemandOrigin: Bool
 
     private struct PrimedSegment {
         let url: URL
@@ -90,8 +94,10 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
         httpHeaders: [String: String],
         session: URLSession? = nil,
         persistentHTTP1: Bool = false,
+        onDemandOrigin: Bool = false,
         diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context
     ) {
+        self.onDemandOrigin = onDemandOrigin
         self.diagnosticContext = diagnosticContext
         self.playlistURL = playlistURL
         self.httpHeaders = httpHeaders
@@ -145,14 +151,21 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
                                diagnosticContext: diagnosticContext)
     }
 
-    /// Returns a pre-resolved reader when the finite, unencrypted playlist's first segment carries a
+    /// Returns a pre-resolved reader when the finite, unencrypted playlist's probed segment carries a
     /// PMT that `acceptance` takes. Unknown, live, fMP4 and demuxed-audio shapes return nil.
+    ///
+    /// Sprocket fork: the probed segment is the one holding `probeAtSeconds` (the load's start position,
+    /// `probeSegmentIndex`), not segment 0. `allowsGrowth` defaults to upstream's rule (an EVENT playlist
+    /// only for `.anyMPEGTS`); `onDemandOrigin` selects the on-demand retry rules for the reader's segments.
     static func makeIfMPEGTS(
         playlistURL: URL,
         httpHeaders: [String: String],
         session: URLSession? = nil,
         persistentHTTP1: Bool = false,
         accepting acceptance: Acceptance,
+        probeAtSeconds: Double? = nil,
+        allowsGrowth: Bool? = nil,
+        onDemandOrigin: Bool = false,
         diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context
     ) async throws -> HLSVODIngestReader? {
         let reader = HLSVODIngestReader(
@@ -160,6 +173,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             httpHeaders: httpHeaders,
             session: session,
             persistentHTTP1: persistentHTTP1,
+            onDemandOrigin: onDemandOrigin,
             diagnosticContext: diagnosticContext
         )
         var accepted = false
@@ -167,8 +181,10 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             if !accepted { reader.close() }
         }
         do {
-            let media = try await reader.resolveMedia(allowsGrowth: acceptance == .anyMPEGTS)
-            guard let first = media.segments.first,
+            let media = try await reader.resolveMedia(allowsGrowth: allowsGrowth ?? (acceptance == .anyMPEGTS))
+            let probeIndex = probeSegmentIndex(starts: media.starts, atSeconds: probeAtSeconds)
+            guard media.segments.indices.contains(probeIndex),
+                  case let first = media.segments[probeIndex],
                   first.crypt == nil,
                   let segmentURL = HLSPlaylistParser.resolve(
                     uri: first.uri,
@@ -195,6 +211,16 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             )
             return nil
         }
+    }
+
+    /// Sprocket fork: which segment the carriage probe reads. A media server told to start its transcoder at an
+    /// offset lists the whole title and leaves the segments before the offset as empty placeholders (Plex answered
+    /// segment 0 with a single 188-byte packet, Sprocket Player 2026-11-06), so a probe of segment 0 was
+    /// inconclusive and the ingest declined a playlist it could carry. The probe reads the segment holding the
+    /// start position (the last whose start is not after it); 0 for nil or anything before the first.
+    nonisolated static func probeSegmentIndex(starts: [Double], atSeconds: Double?) -> Int {
+        guard let atSeconds, atSeconds > 0 else { return 0 }
+        return max(0, (starts.lastIndex { $0 <= atSeconds } ?? 0))
     }
 
     var mediaDuration: Double {
@@ -664,7 +690,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             func spawn(_ index: Int) {
                 let item = resolvedSegments[index]
                 group.addTask {
-                    let bytes = try await Self.retryingSegment {
+                    let bytes = try await self.retryingSegmentRequest {
                         try await self.fetch(
                             item.1, limit: BoundedFetch.segmentLimit(forDuration: item.0.duration),
                             byteRange: item.0.byteRange)
@@ -737,7 +763,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             // A sub-range is fetched whole like a ciphertext: an origin that ignores `Range` answers with
             // the entire resource, and only a complete body can be cut down to the segment.
             if segment.crypt != nil || segment.byteRange != nil {
-                var bytes = try await Self.retryingSegment {
+                var bytes = try await self.retryingSegmentRequest {
                     try await self.fetch(url, limit: BoundedFetch.segmentLimit(forDuration: segment.duration),
                                          byteRange: segment.byteRange)
                 }
@@ -758,7 +784,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             } else {
                 primed?.body.abandon()
                 primed = nil
-                body = try await Self.retryingSegment {
+                body = try await self.retryingSegmentRequest {
                     try await self.openSegment(url, limit: BoundedFetch.segmentLimit(forDuration: segment.duration))
                 }
                 head = Data()
@@ -922,6 +948,47 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
                 EngineLog.emit("[HLSVODIngest] segment request failed (\(EngineLog.summary(of: error))), "
                                + "attempt \(attempt)/\(attempts); retrying", category: .engine)
                 let pause = delay(attempt)
+                if pause > 0 { try await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000)) }
+                try Task.checkCancellation()
+                attempt += 1
+            }
+        }
+    }
+
+    /// Sprocket fork: how many times a segment of an on-demand origin (`onDemandOrigin`) is asked for. A media
+    /// server's transcoder holds a request for a segment it has not reached, and answers 404 for one while it seeks
+    /// there; upstream's three tries end the session inside a minute of either (Plex, Sprocket Player 2026-11-05/06).
+    static let onDemandSegmentAttempts = 8
+
+    /// Sprocket fork: whether a failed segment request of an on-demand origin is asked again, and after how long;
+    /// nil when it is final. A timeout or a dropped connection is asked again at once (the idle timeout has been
+    /// paid); a 404, a 408 or a 5xx after a second, because the transcoder answers one for a segment it has not
+    /// produced yet. A metering refusal (`refusalStatuses`: 429, 503, 509) stays upstream's AE#1084 rule and ends
+    /// the ingest, as do 401 / 403, a body over its limit and a cancellation. Anything else upstream retries is
+    /// retried on upstream's pause.
+    nonisolated static func onDemandRetryPause(after error: Error, attempt: Int) -> TimeInterval? {
+        guard attempt < onDemandSegmentAttempts else { return nil }
+        if let ingest = error as? HLSIngestError, case .playlistUnreachable(let status) = ingest {
+            if refusalStatuses.contains(status) { return nil }
+            return status == 404 || status == 408 || status >= 500 ? 1 : nil
+        }
+        if let url = error as? URLError, url.code == .timedOut || url.code == .networkConnectionLost { return 0 }
+        return isTransientSegmentFailure(error) ? 0.5 * Double(attempt) : nil
+    }
+
+    /// Every segment request of this reader goes through here: upstream's `retryingSegment` for an ordinary
+    /// origin, the on-demand rules (`onDemandRetryPause`) for one set under `ingestsRemoteHLSVOD`.
+    private func retryingSegmentRequest<T>(_ operation: () async throws -> T) async throws -> T {
+        guard onDemandOrigin else { return try await Self.retryingSegment(operation) }
+        var attempt = 1
+        while true {
+            do {
+                return try await operation()
+            } catch {
+                guard let pause = Self.onDemandRetryPause(after: error, attempt: attempt) else { throw error }
+                EngineLog.emit("[HLSVODIngest] segment request failed (\(EngineLog.summary(of: error))); an origin "
+                               + "producing on demand is asked again (\(attempt)/\(Self.onDemandSegmentAttempts))",
+                               category: .engine)
                 if pause > 0 { try await Task.sleep(nanoseconds: UInt64(pause * 1_000_000_000)) }
                 try Task.checkCancellation()
                 attempt += 1
